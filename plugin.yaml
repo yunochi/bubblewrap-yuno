@@ -1,19 +1,16 @@
-name: bubblewrap
-label: Bubblewrap
-version: 1.5.4
+name: bubblewrap-yuno
+label: Bubblewrap (yuno)
+version: 1.5.4+yuno.11
 manifest_version: 2
 kind: backend
-author: NousResearch
+author: NousResearch (fork maintained by yunochi)
 license: MIT
 homepage: https://github.com/NousResearch/hermes-official-plugins/tree/main/bubblewrap
 description: >
-  Bubblewrap terminal backend for Linux: every terminal and execute_code
-  command runs in its own bwrap sandbox on this machine, at the same paths.
-  Read-only root, writable working directory (per profile), the dot entries
-  of the home directory (credential stores always) and the Hermes home hidden,
-  a scratch directory per sandbox, private /tmp and /proc,
-  agent and docker sockets masked, and memory, CPU and process limits.
-  Select it with `hermes config set terminal.backend bubblewrap`.
+  Local fork of the official bubblewrap backend, kept at
+  https://github.com/NousResearch/hermes-official-plugins/tree/main/bubblewrap.
+  Writable operator binds allow access to device nodes, including inside directories.
+  Select it with `hermes config set terminal.backend bubblewrap-yuno`.
 requires_hermes: ">=0.22.6"
 platforms: [linux]
 tags: [terminal, sandbox, bubblewrap, linux]

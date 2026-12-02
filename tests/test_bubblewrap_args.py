@@ -174,7 +174,7 @@ class TestExtraBinds:
         rw = BindMount(src=str(tmp_path / "data"), dest="/data", readonly=False)
         ro = BindMount(src=str(tmp_path / "ref"), dest=str(tmp_path / "ref"), readonly=True)
         argv = build(BubblewrapConfig(binds=(rw, ro)), paths=paths)
-        assert (rw.src, "/data") in triples(argv, "--bind")
+        assert (rw.src, "/data") in triples(argv, "--dev-bind")
         assert (ro.src, ro.dest) in triples(argv, "--ro-bind")
 
     def test_sensitive_bind_dropped_with_warning(self, paths, tmp_path, caplog):
@@ -183,11 +183,11 @@ class TestExtraBinds:
         with caplog.at_level(logging.WARNING, logger="bubblewrap_plugin.sandbox"):
             argv = build(BubblewrapConfig(binds=(plain, secret)), paths=paths)
         baseline = build(paths=paths)
-        extra_pairs = (len(triples(argv, "--bind")) + len(triples(argv, "--ro-bind"))) - (
-            len(triples(baseline, "--bind")) + len(triples(baseline, "--ro-bind"))
+        extra_pairs = (len(triples(argv, "--dev-bind")) + len(triples(argv, "--ro-bind"))) - (
+            len(triples(baseline, "--dev-bind")) + len(triples(baseline, "--ro-bind"))
         )
         assert extra_pairs == 1
-        assert (plain.src, plain.dest) in triples(argv, "--bind")
+        assert (plain.src, plain.dest) in triples(argv, "--dev-bind")
         assert not any(secret.src in pair for pair in triples(argv, "--ro-bind"))
         assert any(secret.src in rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING)
 
@@ -196,7 +196,7 @@ class TestExtraBinds:
         src = str(Path(paths["home"]) / rel)
         argv = build(BubblewrapConfig(binds=(BindMount(src=src, dest=src),)), paths=paths)
         assert (src, src) not in triples(argv, "--ro-bind")
-        assert (src, src) not in triples(argv, "--bind")
+        assert (src, src) not in triples(argv, "--dev-bind")
 
     def test_hermes_home_bind_dropped(self, paths, caplog):
         src = str(Path(paths["hermes_home"]) / "config.yaml")
@@ -225,7 +225,7 @@ class TestExtraBinds:
         home = paths["home"]
         with caplog.at_level(logging.WARNING, logger="bubblewrap_plugin.sandbox"):
             argv = build(BubblewrapConfig(binds=(BindMount(src=home, dest="/mnt", readonly=readonly),)), paths=paths)
-        assert not any(dest == "/mnt" for _, dest in triples(argv, "--ro-bind") + triples(argv, "--bind"))
+        assert not any(dest == "/mnt" for _, dest in triples(argv, "--ro-bind") + triples(argv, "--dev-bind"))
         messages = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING]
         hidden = sensitive_paths(paths["home"], paths["hermes_home"])
         assert any(home in m and "/mnt" in m and any(h in m for h in hidden) for m in messages), messages
@@ -234,7 +234,7 @@ class TestExtraBinds:
         # dest == src is the cwd=HOME shape: the overlays and pins land on top of it.
         home = paths["home"]
         argv = build(BubblewrapConfig(binds=(BindMount(src=home, dest=home, readonly=False),)), paths=paths)
-        assert (home, home) in triples(argv, "--bind")
+        assert (home, home) in triples(argv, "--dev-bind")
 
     def test_project_bind_under_home_mapped_elsewhere_is_kept(self, paths):
         src = str(Path(paths["home"]) / "proj")
@@ -290,13 +290,13 @@ class TestLoadConfig:
 
     @pytest.mark.parametrize("value", ["not json", "{}", '["/data"]', '[{"dest": "/x"}]', {"src": "/x"}, ["/data"]])
     def test_malformed_binds_raise(self, value):
-        with pytest.raises(ValueError, match="plugins.entries.bubblewrap.settings.binds"):
+        with pytest.raises(ValueError, match="plugins.entries.bubblewrap-yuno.settings.binds"):
             load_bubblewrap_config({"binds": value})
 
     @pytest.mark.parametrize("name", ["memory_mb", "cpu_seconds", "max_procs"])
     @pytest.mark.parametrize("value", ["abc", "-1", "1.5", -1, True])
     def test_bad_limits_raise(self, name, value):
-        with pytest.raises(ValueError, match=f"plugins.entries.bubblewrap.settings.{name}"):
+        with pytest.raises(ValueError, match=f"plugins.entries.bubblewrap-yuno.settings.{name}"):
             load_bubblewrap_config({name: value})
 
     def test_home_default_deny_defaults_to_dot_and_is_normalized(self):
@@ -450,7 +450,7 @@ class TestAncestorPins:
         for readonly in (False, True):
             argv = build(BubblewrapConfig(binds=(BindMount(src=parent, dest=parent, readonly=readonly),)), paths=paths)
             assert [pin for pin in self._pins(argv, paths) if pin != (parent, parent)] == []
-            flag = "--ro-bind" if readonly else "--bind"
+            flag = "--ro-bind" if readonly else "--dev-bind"
             i_bind = next(i for i, a in enumerate(argv) if a == flag and argv[i + 1:i + 3] == [parent, parent])
             i_home = next(i for i, a in enumerate(argv) if a == "--tmpfs" and argv[i + 1] == str(home))
             assert i_bind < i_home
@@ -471,7 +471,7 @@ class TestAncestorPins:
         other.mkdir()
         config = BubblewrapConfig(binds=(BindMount(src=str(other), dest=str(home / ".config"), readonly=False),))
         argv = build(config, paths=paths, initial_cwd=str(home), tracked_cwd=str(home))
-        pins = [p for p in triples(argv, "--bind") if p[1] == str(home / ".config")]
+        pins = [p for p in triples(argv, "--bind") + triples(argv, "--dev-bind") if p[1] == str(home / ".config")]
         assert pins == [(str(other), str(home / ".config"))]
 
     def test_symlinked_ancestor_is_not_pinned(self, paths, home, tmp_path):
@@ -656,9 +656,9 @@ class TestResolvedBindDest:
         bind = BindMount(src=str(link), dest=str(link), readonly=False)
         argv = build(self._config(bind), paths=paths, hidden_paths=hidden)
         pins = triples(argv, "--bind")
-        assert (str(link), str(tree)) in pins
+        assert (str(link), str(tree)) in triples(argv, "--dev-bind")
         assert (str(link / ".config"), str(tree / ".config")) in pins
-        dests = [dest for _, dest in pins + triples(argv, "--ro-bind")]
+        dests = [dest for _, dest in pins + triples(argv, "--ro-bind") + triples(argv, "--dev-bind")]
         assert not any(dest == str(link) or dest.startswith(str(link) + os.sep) for dest in dests)
 
     def test_relative_and_absolute_symlink_dests_produce_the_same_argv(self, paths, tree, tmp_path):
@@ -678,7 +678,7 @@ class TestResolvedBindDest:
         hidden = (str(tree / ".config" / "gcloud"),)
         argv = build(self._config(bind), paths=paths, hidden_paths=hidden)
         pins = triples(argv, "--bind")
-        assert (str(tree), str(tree)) in pins
+        assert (str(tree), str(tree)) in triples(argv, "--dev-bind")
         assert (str(tree / ".config"), str(tree / ".config")) in pins
         assert str(dest) not in argv
 
@@ -688,8 +688,8 @@ class TestResolvedBindDest:
         link = self._link(tmp_path, tree, "relative")
         bind = BindMount(src=str(tree), dest=str(link), readonly=False)
         argv = build(BubblewrapConfig(binds=(bind,)), paths=paths)
-        assert (str(tree), str(link)) in triples(argv, "--bind")
-        assert str(tree) not in [dest for _, dest in triples(argv, "--bind")]
+        assert (str(tree), str(link)) in triples(argv, "--dev-bind")
+        assert str(tree) not in [dest for _, dest in triples(argv, "--dev-bind")]
 
 
 class TestPinTargetInsideTheBind:

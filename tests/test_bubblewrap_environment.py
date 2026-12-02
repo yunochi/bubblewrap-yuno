@@ -335,7 +335,7 @@ class TestProfileNetworkAndWritableSet:
         assert "ead-only" in result["output"]
 
 
-MOUNT_FLAGS = {"--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2, "--tmpfs": 1, "--dev": 1, "--proc": 1}
+MOUNT_FLAGS = {"--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--tmpfs": 1, "--dev": 1, "--proc": 1}
 
 
 def _mounts(argv):
@@ -790,7 +790,7 @@ class TestHomeAllowKey:
 
     @pytest.mark.parametrize("value", ["not json", '{"a": 1}', "[1, 2]", '"one string"', [1, 2], {"a": 1}])
     def test_loader_rejects_a_malformed_value_and_names_the_setting(self, value):
-        with pytest.raises(ValueError, match="plugins.entries.bubblewrap.settings.home_allow"):
+        with pytest.raises(ValueError, match="plugins.entries.bubblewrap-yuno.settings.home_allow"):
             load_bubblewrap_config({"home_allow": value})
 
     def test_allow_items_make_their_entries_visible(self, sandbox_root, work_dir, fake_home):
@@ -861,7 +861,7 @@ class TestHideKey:
 
     @pytest.mark.parametrize("value", ["not json", '{"a": 1}', "[1, 2]", '"one string"', [1, 2], {"a": 1}])
     def test_loader_rejects_a_malformed_value_and_names_the_setting(self, value):
-        with pytest.raises(ValueError, match="plugins.entries.bubblewrap.settings.hide"):
+        with pytest.raises(ValueError, match="plugins.entries.bubblewrap-yuno.settings.hide"):
             load_bubblewrap_config({"hide": value})
 
     def test_hide_items_join_the_hidden_set(self, sandbox_root, work_dir, fake_home):
@@ -1362,7 +1362,7 @@ class TestAbsentDeniedPathGuard:
         with _no_session(), pytest.raises(ValueError) as exc:
             BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=self._rw(config_dir))
         assert str(config_dir / "gh") in str(exc.value)
-        assert "plugins.entries.bubblewrap.settings.binds" in str(exc.value)
+        assert "plugins.entries.bubblewrap-yuno.settings.binds" in str(exc.value)
         assert str(config_dir) in str(exc.value)
         assert not sandbox_root.exists() or not any(sandbox_root.iterdir())
 
@@ -1375,7 +1375,7 @@ class TestAbsentDeniedPathGuard:
             env = BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=self._rw(config_dir))
         try:
             mounts = _mounts(env._wrap_popen_args(["bash"]))
-            i_bind = mounts.index(("--bind", str(config_dir), str(config_dir)))
+            i_bind = mounts.index(("--dev-bind", str(config_dir), str(config_dir)))
             assert i_bind < mounts.index(("--tmpfs", str(config_dir / "gh")))
         finally:
             env.cleanup()
@@ -1598,7 +1598,7 @@ class TestBindsFrozenAtConstruction:
         with caplog.at_level(logging.WARNING, logger="bubblewrap_plugin.sandbox"), _no_session():
             env = BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=config)
         try:
-            dropped = [r.getMessage() for r in caplog.records if "Ignoring plugins.entries.bubblewrap.settings.binds" in r.getMessage()]
+            dropped = [r.getMessage() for r in caplog.records if "Ignoring plugins.entries.bubblewrap-yuno.settings.binds" in r.getMessage()]
             assert len(dropped) == 2
             assert any("/keys" in m or str(home / ".ssh") in m for m in dropped)
             assert any("/mnt" in m for m in dropped)
@@ -1624,7 +1624,7 @@ class TestBindsFrozenAtConstruction:
             assert [(b.src, b.dest) for b in env._config.binds] == [(str(home / "data"), "/data")]
             assert (str(home / "data"), "/data") in [m[1:] for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--ro-bind"]
             assert "~" not in env._wrap_popen_args(["bash"])
-            assert any("Ignoring plugins.entries.bubblewrap.settings.binds entry ~ ->" in r.getMessage() for r in caplog.records)
+            assert any("Ignoring plugins.entries.bubblewrap-yuno.settings.binds entry ~ ->" in r.getMessage() for r in caplog.records)
         finally:
             env.cleanup()
 
@@ -1656,13 +1656,13 @@ class TestBindsFrozenAtConstruction:
         with _no_session():
             env = BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=config)
         try:
-            before = [m for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--bind" and m[1] == str(src)]
-            assert before == [("--bind", str(src), str(dest))]
+            before = [m for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--dev-bind" and m[1] == str(src)]
+            assert before == [("--dev-bind", str(src), str(dest))]
             # What a sandbox with the cwd writable could do between spawns.
             (work_dir / "proj").rename(work_dir / "proj-moved")
             (work_dir / "elsewhere").mkdir()
             (work_dir / "proj").symlink_to(work_dir / "elsewhere")
-            after = [m for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--bind" and m[1] == str(src)]
+            after = [m for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--dev-bind" and m[1] == str(src)]
             assert after == before
         finally:
             env.cleanup()
@@ -1681,7 +1681,7 @@ class TestBindSourceGuard:
 
     @staticmethod
     def _refused(work_dir, config, sandbox_root):
-        with _no_session(), pytest.raises(ValueError, match="plugins.entries.bubblewrap.settings.binds") as exc:
+        with _no_session(), pytest.raises(ValueError, match="plugins.entries.bubblewrap-yuno.settings.binds") as exc:
             BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=config)
         assert "dest equal to src" in str(exc.value)
         assert not sandbox_root.exists() or not any(sandbox_root.iterdir())
@@ -1789,7 +1789,7 @@ class TestBindSourceGuard:
             assert "busy" in result["output"].lower(), result["output"]
             assert cache.is_dir() and not (work_dir / "cache.bak").exists()
             assert env.execute(f"cat {cache}/seed")["output"].strip() == "host"
-            assert (str(cache), str(cache)) in [m[1:] for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--bind"]
+            assert (str(cache), str(cache)) in [m[1:] for m in _mounts(env._wrap_popen_args(["bash"])) if m[0] == "--dev-bind"]
         finally:
             env.cleanup()
 

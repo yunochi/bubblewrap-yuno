@@ -2,7 +2,7 @@
 
 Every terminal command under ``terminal.backend: bubblewrap`` runs inside a
 bwrap sandbox. This module builds the bwrap argv prefix from the plugin's
-settings (``plugins.entries.bubblewrap.settings.*``) and construction-time
+settings (``plugins.entries.bubblewrap-yuno.settings.*``) and construction-time
 inputs only. Nothing produced inside a sandbox (the
 tracked cwd, the shell snapshot, command output) feeds a mount or a flag
 argument; the tracked cwd is used for ``--chdir`` alone.
@@ -172,7 +172,7 @@ DEFAULT_MEMORY_MB = 256
 DEFAULT_CPU_SECONDS = 30
 DEFAULT_MAX_PROCS = 256
 
-# The plugin's settings keys (plugins.entries.bubblewrap.settings.<key>).
+# The plugin's settings keys (plugins.entries.bubblewrap-yuno.settings.<key>).
 SETTING_PROFILE = "profile"
 SETTING_BINDS = "binds"
 SETTING_MEMORY_MB = "memory_mb"
@@ -181,7 +181,7 @@ SETTING_MAX_PROCS = "max_procs"
 SETTING_HOME_ALLOW = "home_allow"
 SETTING_HIDE = "hide"
 SETTING_HOME_DEFAULT_DENY = "home_default_deny"
-SETTINGS_PREFIX = "plugins.entries.bubblewrap.settings"
+SETTINGS_PREFIX = "plugins.entries.bubblewrap-yuno.settings"
 # terminal.home_mode is a core setting; core bridges it to this env name and
 # hermes_constants.get_subprocess_home reads it. The spellings that
 # get_subprocess_home treats as "profile".
@@ -458,6 +458,13 @@ def sensitive_overlay_args(hidden_paths: Sequence[str], state_dir: str) -> list[
     return argv
 
 
+def bind_mount_flag(bind: "BindMount") -> str:
+    """Writable operator paths allow devices, including nodes inside directories."""
+    if bind.readonly:
+        return "--ro-bind"
+    return "--dev-bind"
+
+
 # Marks an argument the caller left out, where None already has a meaning.
 _UNRESOLVED: object = object()
 
@@ -715,14 +722,14 @@ def filter_binds(binds: tuple[BindMount, ...], hidden_paths: Sequence[str]) -> l
     for bind in binds:
         if is_sensitive_source(bind.src, hidden_paths):
             logger.warning(
-                "Ignoring plugins.entries.bubblewrap.settings.binds entry %s: source is under a sensitive path",
+                "Ignoring plugins.entries.bubblewrap-yuno.settings.binds entry %s: source is under a sensitive path",
                 bind.src,
             )
             continue
         hidden = hidden_path_under(bind.src, hidden_paths)
         if hidden is not None and not _same_host_path(bind.src, bind.dest):
             logger.warning(
-                "Ignoring plugins.entries.bubblewrap.settings.binds entry %s -> %s: the source contains the "
+                "Ignoring plugins.entries.bubblewrap-yuno.settings.binds entry %s -> %s: the source contains the "
                 "hidden path %s, which would be readable at the destination. Bind it at its "
                 "own path (dest equal to src) instead.",
                 bind.src, bind.dest, hidden,
@@ -997,7 +1004,7 @@ def build_bwrap_args(
     mounts: list[tuple[str, str, str]] = [
         ("--bind-try" if profile.writable_cwd else "--ro-bind-try", initial_cwd, initial_cwd),
     ]
-    mounts += [("--ro-bind" if bind.readonly else "--bind", bind.src, bind.dest) for bind in binds]
+    mounts += [(bind_mount_flag(bind), bind.src, bind.dest) for bind in binds]
     writable = [(initial_cwd, initial_cwd)] if profile.writable_cwd else []
     writable += [(bind.src, bind.dest) for bind in binds if not bind.readonly]
     mount_points = [initial_cwd, *(bind.dest for bind in binds)]
@@ -1320,6 +1327,7 @@ def prlimit_args(limits: Mapping[int, int], prlimit_path: str) -> list[str]:
 
 
 _MOUNT_ARITY: dict[str, int] = {
+    "--dev-bind": 2,
     "--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2,
     "--tmpfs": 1, "--dev": 1, "--proc": 1,
 }
@@ -1950,7 +1958,7 @@ class BubblewrapEnvironment(LocalEnvironment):
                     "writable inside the sandbox"
                 )
             raise ValueError(
-                f"plugins.entries.bubblewrap.settings.binds entry {bind.src} -> {bind.dest} is read-write "
+                f"plugins.entries.bubblewrap-yuno.settings.binds entry {bind.src} -> {bind.dest} is read-write "
                 f"and {problem} with the bubblewrap backend: a command could swap the "
                 "source and choose the next spawn's mount. Bind it read-write only at "
                 "its own path (dest equal to src) directly under terminal.cwd, a "
@@ -2040,7 +2048,7 @@ class BubblewrapEnvironment(LocalEnvironment):
                     "writable inside the sandbox with the bubblewrap backend: a command "
                     "could replace the empty file bound over hidden files. Set "
                     "terminal.sandbox_dir to a directory outside terminal.cwd and "
-                    "outside every read-write plugins.entries.bubblewrap.settings.binds source; the "
+                    "outside every read-write plugins.entries.bubblewrap-yuno.settings.binds source; the "
                     "default HERMES_HOME/sandboxes is covered by the HERMES_HOME overlay."
                 )
         # Outside the hidden set the sandbox dir is hidden by a tmpfs on top
