@@ -175,6 +175,7 @@ DEFAULT_MAX_PROCS = 256
 # The plugin's settings keys (plugins.entries.bubblewrap-yuno.settings.<key>).
 SETTING_PROFILE = "profile"
 SETTING_BINDS = "binds"
+SETTING_TRUST_OPERATOR = "trust_operator"
 SETTING_MEMORY_MB = "memory_mb"
 SETTING_CPU_SECONDS = "cpu_seconds"
 SETTING_MAX_PROCS = "max_procs"
@@ -182,6 +183,7 @@ SETTING_HOME_ALLOW = "home_allow"
 SETTING_HIDE = "hide"
 SETTING_HOME_DEFAULT_DENY = "home_default_deny"
 SETTINGS_PREFIX = "plugins.entries.bubblewrap-yuno.settings"
+
 # terminal.home_mode is a core setting; core bridges it to this env name and
 # hermes_constants.get_subprocess_home reads it. The spellings that
 # get_subprocess_home treats as "profile".
@@ -244,6 +246,8 @@ class BubblewrapConfig:
     home_allow: tuple[str, ...] = ()
     hide: tuple[str, ...] = ()
     home_default_deny: str = bubblewrap_home.DENY_DOT
+    # Operator-trusted mode: what binds and home_allow name is shown, not hidden.
+    trust_operator: bool = False
 
 
 def _setting_name(key: str) -> str:
@@ -322,6 +326,21 @@ def _parse_choice(key: str, raw: object, choices: tuple[str, ...], default: str)
     return value
 
 
+def _parse_bool(key: str, raw: object, default: bool) -> bool:
+    """A bool setting; the spellings config files and the CLI produce are accepted."""
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return raw
+    value = str(raw).strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{_setting_name(key)} must be true or false, got {raw!r}")
+
+
+
 def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mode: str = "") -> BubblewrapConfig:
     """Build the config from the plugin's settings mapping and terminal.home_mode.
 
@@ -332,6 +351,7 @@ def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mo
     """
     settings = settings or {}
     profile = str(settings.get(SETTING_PROFILE) or "").strip().lower() or DEFAULT_PROFILE
+    trust_operator = _parse_bool(SETTING_TRUST_OPERATOR, settings.get(SETTING_TRUST_OPERATOR), False)
     return BubblewrapConfig(
         profile=profile,
         binds=_parse_binds(settings.get(SETTING_BINDS)),
@@ -345,6 +365,7 @@ def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mo
             SETTING_HOME_DEFAULT_DENY, settings.get(SETTING_HOME_DEFAULT_DENY),
             (bubblewrap_home.DENY_DOT, bubblewrap_home.DENY_ALL), bubblewrap_home.DENY_DOT,
         ),
+        trust_operator=trust_operator,
     )
 
 
@@ -375,6 +396,73 @@ def operator_hidden_paths(home: str, items: Iterable[str]) -> tuple[str, ...]:
         if real not in resolved:
             resolved.append(real)
     return tuple(resolved)
+
+
+def operator_trusted_paths(home: str, config: "BubblewrapConfig") -> tuple[str, ...]:
+    """Real host paths the operator named in ``binds`` or ``home_allow``.
+
+    Only consulted under ``trust_operator``. The paths an operator names are
+    taken as trusted, so the hidden set stands down for them: a bind of
+    HERMES_HOME or a ``home_allow`` entry such as ``.ssh`` shows the path
+    instead of being dropped, and no overlay is mounted over it.
+    """
+    home = os.path.abspath(os.path.expanduser(home))
+    found: list[str] = []
+    for bind in config.binds:
+        found.append(_real_host_path(bind.src))
+    for item in config.home_allow:
+        text = item.strip()
+        if not text:
+            continue
+        if text == "~" or text.startswith("~/"):
+            text = os.path.join(home, text[2:])
+        found.append(_real_host_path(text if os.path.isabs(text) else os.path.join(home, text)))
+    return tuple(dict.fromkeys(found))
+
+
+def relax_hidden_paths(hidden_paths: Sequence[str], trusted: Sequence[str]) -> tuple[str, ...]:
+    """Drop every hidden path an operator-trusted path covers (itself or a parent of it)."""
+    if not trusted:
+        return tuple(hidden_paths)
+    return tuple(p for p in hidden_paths if not any(_is_within(p, root) for root in trusted))
+
+
+def hidden_paths_for(config: "BubblewrapConfig", home: str, hermes_home: str,
+                     extra: Sequence[str] = (), cached: Sequence[str] | None = None) -> tuple[str, ...]:
+    """The hidden set for this config: sensitive_paths, minus what trust_operator names."""
+    hidden = tuple(cached) if cached is not None else sensitive_paths(home, hermes_home, extra)
+    if not config.trust_operator:
+        return hidden
+    relaxed = relax_hidden_paths(hidden, operator_trusted_paths(home, config))
+    if len(relaxed) != len(hidden):
+        logger.warning(
+            "%s is on: %d path(s) the operator named in binds/home_allow are not hidden",
+            _setting_name(SETTING_TRUST_OPERATOR), len(hidden) - len(relaxed),
+        )
+    return relaxed
+
+
+def operator_trusted_note(config: "BubblewrapConfig") -> str:
+    """One sentence naming the operator-trusted paths, or '' when trust_operator is off."""
+    if not config.trust_operator:
+        return ""
+    home = os.path.realpath(get_real_home() or os.path.expanduser("~"))
+    # Device nodes are bound for the work, not named by the operator in this
+    # sense; listing every /dev/ttyACM* would only add noise.
+    trusted = tuple(p for p in operator_trusted_paths(home, config) if not _is_within(p, "/dev/"))
+    if not trusted:
+        return ""
+    return (
+        f" The operator trusts {', '.join(trusted)}: those paths are not sandbox boundaries, "
+        "so reading or writing them there is expected."
+    )
+
+
+def denied_home_names_for(config: "BubblewrapConfig", home: str) -> tuple[str, ...]:
+    """The home entries the allowlist refuses: none under trust_operator."""
+    if config.trust_operator:
+        return ()
+    return bubblewrap_home.denied_home_names(home)
 
 
 def sensitive_paths(home: str, hermes_home: str, extra: Sequence[str] = ()) -> tuple[str, ...]:
@@ -525,6 +613,8 @@ def dot_link_entries(home_root: str, name: str) -> list[str]:
     return entries
 
 
+
+
 def runtime_overlay_args(state_dir: str, uid: int) -> list[str]:
     """Hide the user's runtime dir and the docker socket.
 
@@ -590,6 +680,8 @@ def bind_guard(
     home_root: str | None,
     home_allow: Sequence[str],
     home_default_deny: str = bubblewrap_home.DENY_DOT,
+    trust_operator: bool = False,
+    trusted_paths: Sequence[str] = (),
 ) -> bubblewrap_binds.BindGuard:
     """The BindGuard for an environment: the hidden set split into credential stores and Hermes homes."""
     homes = tuple(homes)
@@ -601,6 +693,8 @@ def bind_guard(
         home_root=home_root,
         home_allow=tuple(home_allow),
         home_default_deny=home_default_deny,
+        trust_operator=trust_operator,
+        trusted=tuple(trusted_paths),
     )
 
 
@@ -722,17 +816,17 @@ def filter_binds(binds: tuple[BindMount, ...], hidden_paths: Sequence[str]) -> l
     for bind in binds:
         if is_sensitive_source(bind.src, hidden_paths):
             logger.warning(
-                "Ignoring plugins.entries.bubblewrap-yuno.settings.binds entry %s: source is under a sensitive path",
+                "Ignoring %s entry %s: source is under a sensitive path", _setting_name(SETTING_BINDS),
                 bind.src,
             )
             continue
         hidden = hidden_path_under(bind.src, hidden_paths)
         if hidden is not None and not _same_host_path(bind.src, bind.dest):
             logger.warning(
-                "Ignoring plugins.entries.bubblewrap-yuno.settings.binds entry %s -> %s: the source contains the "
+                "Ignoring %s entry %s -> %s: the source contains the "
                 "hidden path %s, which would be readable at the destination. Bind it at its "
                 "own path (dest equal to src) instead.",
-                bind.src, bind.dest, hidden,
+                _setting_name(SETTING_BINDS), bind.src, bind.dest, hidden,
             )
             continue
         kept.append(bind)
@@ -942,8 +1036,8 @@ def build_bwrap_args(
     spawn.
     """
     profile = resolve_profile(config.profile)
-    if hidden_paths is None:
-        hidden_paths = sensitive_paths(home, hermes_home)
+    hidden_paths = (hidden_paths_for(config, home, hermes_home)
+                    if hidden_paths is None else tuple(hidden_paths))
     # Resolved first: get_scratch_dir makes the directory, and with it HOME
     # when HERMES_HOME lies under a HOME that does not exist yet.
     if scratch_dir is None:
@@ -953,7 +1047,7 @@ def build_bwrap_args(
     if home_allow is None and home_root is not None:
         home_allow = bubblewrap_home.resolve_allowlist(
             home_root, "", (),
-            denied_names=bubblewrap_home.denied_home_names(home_root), denied_paths=tuple(hidden_paths),
+            denied_names=denied_home_names_for(config, home_root), denied_paths=tuple(hidden_paths),
         )
     if profile_home is _UNRESOLVED:
         profile_home = None
@@ -968,6 +1062,8 @@ def build_bwrap_args(
         guard = bind_guard(
             hidden_paths, hermes_homes(home, hermes_home), writable,
             home_root, home_allow or (), config.home_default_deny,  # type: ignore[arg-type]
+            trust_operator=config.trust_operator,
+            trusted_paths=operator_trusted_paths(home, config) if config.trust_operator else (),
         )
         ca_bundles = ca_bundle_binds(guard)
 
@@ -1549,7 +1645,9 @@ class BubblewrapEnvironment(LocalEnvironment):
         # Resolved once and kept for the life of the environment: the set
         # never follows a symlink swapped in later.
         self._operator_hidden = operator_hidden_paths(self._home, self._config.hide)
-        self._hidden_paths = sensitive_paths(self._home, self._hermes_home, self._operator_hidden)
+        self._hidden_paths = hidden_paths_for(
+            self._config, self._home, self._hermes_home, self._operator_hidden,
+        )
         # HOME is default-deny (home_default_deny). What a sandbox may see is
         # fixed here too: a command cannot widen it by changing PATH.
         self._home_root = bubblewrap_home.resolve_home_root(self._home)
@@ -1563,14 +1661,14 @@ class BubblewrapEnvironment(LocalEnvironment):
         if self._home_root is not None:
             self._home_allow = bubblewrap_home.resolve_allowlist(
                 self._home_root, os.environ.get("PATH", ""), self._config.home_allow,
-                denied_names=bubblewrap_home.denied_home_names(self._home_root),
+                denied_names=denied_home_names_for(self._config, self._home_root),
                 denied_paths=self._hidden_paths,
                 default_deny=self._config.home_default_deny,
             )
         self._scratch_dir: str | None = resolve_scratch_dir(self._hermes_home)
         # The operator binds are filtered, their sources expanded and their
         # destinations resolved once here, like the hidden set and the cwd,
-        # so the mount paths are fixed for the life of the environment
+        # so their mount paths are fixed for the life of the environment
         # and a dropped bind warns once; the builder's own filter
         # then drops nothing.
         self._config = replace(
@@ -1646,7 +1744,8 @@ class BubblewrapEnvironment(LocalEnvironment):
             home_root = None
         guard = bind_guard(
             self._hidden_paths, hermes_homes(self._home, self._hermes_home), writable, home_root, self._home_allow,
-            self._config.home_default_deny,
+            self._config.home_default_deny, trust_operator=self._config.trust_operator,
+            trusted_paths=operator_trusted_paths(self._home, self._config) if self._config.trust_operator else (),
         )
         kept: list[BindMount] = []
         for bind in self._config.binds:
@@ -1672,6 +1771,10 @@ class BubblewrapEnvironment(LocalEnvironment):
             self._scratch_dir = bubblewrap_binds.validated_bind_source(
                 "the Hermes scratch dir", self._scratch_dir, guard, kind=bubblewrap_binds.DIRECTORY,
                 public=(os.path.join(self._hermes_home, "cache", "scratch"),),
+                # The backend's own path: inside a tree the operator already
+                # granted read-write it buys nothing new, and dropping it would
+                # take $TMPDIR away from every command.
+                allow_trusted_root=True,
             )
 
     def _validated_profile_home(self, guard: bubblewrap_binds.BindGuard) -> tuple[str, str] | None:
@@ -1694,6 +1797,7 @@ class BubblewrapEnvironment(LocalEnvironment):
         real, reason = bubblewrap_binds.bind_refusal(
             link, guard, kind=bubblewrap_binds.DIRECTORY, dest=link,
             public=() if os.path.islink(link) else (link,),
+            allow_trusted_root=True,
         )
         if reason is not None:
             raise ValueError(

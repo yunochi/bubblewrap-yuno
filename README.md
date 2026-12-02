@@ -5,6 +5,7 @@ Hermes Agent의 [공식 bubblewrap 플러그인 v1.5.4](UPSTREAM-README.md)를 �
 ## 공식 플러그인과 다른 점
 
 - 쓰기 가능한 `binds`에는 `--dev-bind`를 사용한다. 장치 노드 하나뿐 아니라 `/dev/bus/usb/` 같은 디렉터리도 통째로 넘길 수 있다.
+- `trust_operator`를 켜면 `binds`와 `home_allow`에 명시한 경로가 숨김 규칙보다 우선한다. 기본값은 `false`다.
 
 ## 설치
 
@@ -31,7 +32,8 @@ plugins:
     bubblewrap-yuno:
       settings:
         profile: network
-        home_allow: [".espressif"]
+        trust_operator: true
+        home_allow: [".espressif", ".hermes"]
         binds:
           - src: /home/user/work
             readonly: false

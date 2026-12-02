@@ -11,3 +11,4 @@ def test_doctor_names_the_hidden_categories():
     assert "agent sockets" in text
     assert "hermes_home" in text
     assert "not an exhaustive list" in text
+    assert "by default" in text and "trust_operator" in text

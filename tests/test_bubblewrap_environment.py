@@ -921,6 +921,27 @@ class TestSandboxDirGuard:
         finally:
             env.cleanup()
 
+    def test_mask_stays_beside_state_dir(self, sandbox_root, work_dir, tmp_path, monkeypatch):
+        runtime = tmp_path / "runtime"
+        runtime.mkdir()
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+        with _no_session():
+            env = BubblewrapEnvironment(cwd=str(work_dir), timeout=10,
+                                       config=BubblewrapConfig(trust_operator=True))
+        try:
+            mask = Path(env.get_temp_dir() + ".empty")
+            assert mask.is_file() and mask.stat().st_size == 0
+            assert not (runtime / "hermes-bwrap-empty").exists()
+        finally:
+            env.cleanup()
+        assert not mask.exists()
+
+    def test_trust_operator_keeps_the_sandbox_dir_guard(self, work_dir, monkeypatch):
+        monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(work_dir / "sandboxes"))
+        config = BubblewrapConfig(profile="workspace", trust_operator=True)
+        with _no_session(), pytest.raises(ValueError, match="terminal.sandbox_dir"):
+            BubblewrapEnvironment(cwd=str(work_dir), timeout=10, config=config)
+
     def test_sandbox_dir_under_a_rw_operator_bind_is_refused_and_under_a_ro_bind_constructs(self, tmp_path, work_dir, monkeypatch):
         shared = tmp_path / "shared"
         shared.mkdir()
