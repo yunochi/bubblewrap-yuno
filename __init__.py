@@ -3,6 +3,7 @@
     hermes config set terminal.backend bubblewrap-yuno
 
 Writable operator binds allow device access, including inside directories.
+The auto_bind_globs setting binds matching paths at spawn time.
 
 Every ``terminal`` and ``execute_code`` command runs in its own bwrap sandbox on
 this machine, at the same paths: read-only root, writable working directory,
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 BACKEND_NAME = "bubblewrap-yuno"
 PROMPT_SECTION_ID = "bubblewrap-yuno-sandbox"
-SETTING_KEYS = ("profile", "binds", "trust_operator", "memory_mb", "cpu_seconds", "max_procs", "home_allow", "hide", "home_default_deny")
+SETTING_KEYS = ("profile", "binds", "auto_bind_globs", "trust_operator", "memory_mb", "cpu_seconds", "max_procs", "home_allow", "hide", "home_default_deny")
 
 _PROFILE_CHOICES = (
     ("restricted", "restricted - read-only working directory, no network"),
@@ -203,6 +204,9 @@ class BubblewrapProvider(TerminalEnvironmentProvider):
             extra += [bind.dest for bind in config.binds if not bind.readonly]
             if config.home_mode in sandbox.PROFILE_HOME_MODES:
                 extra.append("the profile home ($HOME)")
+            if config.auto_bind_globs:
+                patterns = ", ".join(map(repr, config.auto_bind_globs))
+                extra.append(f"paths matching auto_bind_globs ({patterns}) that pass the sandbox checks at each command launch")
         if profile.writable_cwd:
             writable = ", ".join(["the working directory", "the scratch directory ($TMPDIR)", *extra])
         elif extra:
