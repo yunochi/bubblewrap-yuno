@@ -335,7 +335,7 @@ class TestProfileNetworkAndWritableSet:
         assert "ead-only" in result["output"]
 
 
-MOUNT_FLAGS = {"--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--tmpfs": 1, "--dev": 1, "--proc": 1}
+MOUNT_FLAGS = {"--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2, "--tmpfs": 1, "--dev": 1, "--proc": 1}
 
 
 def _mounts(argv):

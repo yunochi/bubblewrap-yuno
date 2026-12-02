@@ -11,6 +11,7 @@ from bubblewrap_plugin.sandbox import BindMount, bind_mount_flag
 def test_operator_mount_mode_depends_on_settings_not_source_type(source):
     assert bind_mount_flag(BindMount(source, source)) == '--ro-bind'
     assert bind_mount_flag(BindMount(source, source, readonly=False)) == '--dev-bind'
+    assert bind_mount_flag(BindMount(source, source, readonly=False, auto=True)) == '--dev-bind-try'
 
 
 def test_install_and_reinstall_only_enable_plugin(tmp_path):

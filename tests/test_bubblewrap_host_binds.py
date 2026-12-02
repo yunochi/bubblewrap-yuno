@@ -220,6 +220,7 @@ def test_setup_reports_a_refused_bind_before_any_command_runs(home, host_dir, mo
     settings = {"binds": [{"src": str(data), "dest": str(mnt)}]}
     provider = BubblewrapProvider(get_config=lambda key, default=None: settings.get(key, default))
     recorded = {key: set(value) for key, value in sandbox._WRITABLE_ROOTS.items()}
+    fixed = {key: set(value) for key, value in sandbox._FIXED_MOUNT_PATHS.items()}
     status, detail = provider.probe()
     assert status == "needs_setup"
     assert "binds entry" in detail and str(data) in detail
@@ -228,6 +229,8 @@ def test_setup_reports_a_refused_bind_before_any_command_runs(home, host_dir, mo
     assert {key: set(value) for key, value in sandbox._WRITABLE_ROOTS.items()} == recorded
     settings["binds"] = []
     assert provider.probe() == ("ready", "")
+    assert sandbox._FIXED_MOUNT_PATHS == fixed
+    assert sandbox._WRITABLE_ROOTS == recorded
 
 
 def test_read_only_bind_deep_in_the_writable_directory_is_not_left_writable(home):

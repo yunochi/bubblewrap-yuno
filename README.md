@@ -5,6 +5,7 @@ Hermes Agent의 [공식 bubblewrap 플러그인 v1.5.4](UPSTREAM-README.md)를 �
 ## 공식 플러그인과 다른 점
 
 - 쓰기 가능한 `binds`에는 `--dev-bind`를 사용한다. 장치 노드 하나뿐 아니라 `/dev/bus/usb/` 같은 디렉터리도 통째로 넘길 수 있다.
+- `auto_bind_globs`는 명령을 시작할 때마다 패턴에 맞는 경로를 검사해 `--dev-bind-try`로 마운트한다. 기본값은 빈 목록이다.
 - `trust_operator`를 켜면 `binds`와 `home_allow`에 명시한 경로가 숨김 규칙보다 우선한다. 기본값은 `false`다.
 
 ## 설치
@@ -37,6 +38,7 @@ plugins:
         binds:
           - src: /home/user/work
             readonly: false
+        auto_bind_globs: ["/dev/ttyACM*", "/dev/ttyUSB*"]
 
         # 펌웨어 빌드용 예시: 0은 해당 제한을 해제한다.
         memory_mb: 0
@@ -44,7 +46,7 @@ plugins:
         max_procs: 0
 ```
 
-USB 버스 전체가 필요하면 `binds`에 `{"src":"/dev/bus/usb","readonly":false}`를 추가한다.
+시리얼 통신에는 위의 tty 패턴이면 충분하다. libusb로 USB 버스 전체를 써야 한다면 `auto_bind_globs`에 `/dev/bus/usb/`를 추가한다. 디렉터리째 마운트하므로 실행 중에 연결한 장치도 보인다. 패턴은 장치뿐 아니라 일반 파일과 디렉터리에도 적용된다.
 
 ## 보안 경고
 

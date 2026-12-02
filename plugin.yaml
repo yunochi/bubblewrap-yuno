@@ -9,8 +9,11 @@ homepage: https://github.com/NousResearch/hermes-official-plugins/tree/main/bubb
 description: >
   Local fork of the official bubblewrap backend, kept at
   https://github.com/NousResearch/hermes-official-plugins/tree/main/bubblewrap.
-  Writable operator binds allow access to device nodes, including inside directories.
-  trust_operator lets explicitly named paths take precedence over hiding rules.
+  Same sandbox as bubblewrap, plus changes for hardware work: writable operator
+  binds allow device access even inside directories, auto_bind_globs binds
+  matching paths on every spawn, and trust_operator
+  (off by default) which makes paths the operator names in binds/home_allow win
+  over the hidden set instead of being silently dropped.
   Select it with `hermes config set terminal.backend bubblewrap-yuno`.
 requires_hermes: ">=0.22.6"
 platforms: [linux]
@@ -29,6 +32,11 @@ config_schema:
     default: false
     label: Trust operator paths
     description: "Off by default. When on, the paths named in binds and home_allow win over the hidden set: a bind inside HERMES_HOME or an allowlist entry such as .ssh is mounted/shown instead of being dropped with a warning, and no overlay hides it. This removes the sandbox's own escape protection — a read-write bind of HERMES_HOME lets a command rewrite this plugin's code and config.yaml, which runs on the host at the next spawn."
+  auto_bind_globs:
+    type: list
+    default: []
+    label: Auto-bind globs
+    description: "Read-write auto-bind patterns, e.g. [\"/dev/ttyACM*\", \"/dev/ttyUSB*\"]. All matches are re-evaluated and checked at each command launch; unsafe matches are skipped. Empty (the default) binds nothing."
   binds:
     type: list
     default: []

@@ -95,6 +95,7 @@ since raising a hard limit needs CAP_SYS_RESOURCE.
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import logging
@@ -104,6 +105,7 @@ import resource
 import shlex
 import shutil
 import signal
+import stat
 import sys
 import subprocess
 import threading
@@ -175,6 +177,7 @@ DEFAULT_MAX_PROCS = 256
 # The plugin's settings keys (plugins.entries.bubblewrap-yuno.settings.<key>).
 SETTING_PROFILE = "profile"
 SETTING_BINDS = "binds"
+SETTING_AUTO_BIND_GLOBS = "auto_bind_globs"
 SETTING_TRUST_OPERATOR = "trust_operator"
 SETTING_MEMORY_MB = "memory_mb"
 SETTING_CPU_SECONDS = "cpu_seconds"
@@ -221,11 +224,18 @@ def resolve_profile(name: str) -> Profile:
 
 @dataclass(frozen=True)
 class BindMount:
-    """One operator-supplied bind: host *src* mounted at *dest* in the sandbox."""
+    """One operator-supplied bind: host *src* mounted at *dest* in the sandbox.
+
+    *auto* marks a bind that auto_bind_globs produced rather than one
+    the operator wrote: it is a convenience, so a source the backend would
+    refuse is skipped with a warning instead of failing the whole spawn.
+    """
 
     src: str
     dest: str
     readonly: bool = True
+    auto: bool = False
+    auto_mode: int = 0  # File type sampled by glob expansion and rechecked during validation.
 
 
 @dataclass(frozen=True)
@@ -248,6 +258,8 @@ class BubblewrapConfig:
     home_default_deny: str = bubblewrap_home.DENY_DOT
     # Operator-trusted mode: what binds and home_allow name is shown, not hidden.
     trust_operator: bool = False
+    # Patterns bound at each spawn (empty means none).
+    auto_bind_globs: tuple[str, ...] = ()
 
 
 def _setting_name(key: str) -> str:
@@ -340,6 +352,38 @@ def _parse_bool(key: str, raw: object, default: bool) -> bool:
     raise ValueError(f"{_setting_name(key)} must be true or false, got {raw!r}")
 
 
+def auto_glob_binds(binds: Iterable[BindMount], patterns: Sequence[str]) -> tuple[BindMount, ...]:
+    """BindMounts for the current matches, excluding paths already bound.
+
+    *patterns* is the configured list, evaluated afresh for each launch.
+    Matches can be any path type, including directories.
+    A glob that matches nothing adds nothing. A match whose real path is
+    explicitly bound is skipped: a by-id
+    symlink resolves to the node, which is what the tool opens anyway, and the
+    alias path itself has no parent inside the sandbox's fresh /dev.
+    """
+    covered = {path for bind in binds for path in (bind.src, bind.dest)}
+    found: list[BindMount] = []
+    for pattern in patterns:
+        for matched in sorted(glob.glob(pattern)):
+            try:
+                mode = os.stat(matched).st_mode
+            except OSError:
+                continue
+
+            real = os.path.realpath(matched)
+            if real in covered:
+                # e.g. /dev/serial/by-id/usb-... resolving to /dev/ttyACM0 that
+                # an earlier pattern already bound: the node is what the tool
+                # ends up opening, and the alias path does not exist inside the
+                # sandbox's fresh /dev (its parent would have to be created).
+                logger.debug(
+                    "auto_bind_globs: %s resolves to %s, already bound", matched, real,
+                )
+                continue
+            found.append(BindMount(src=real, dest=matched, readonly=False, auto=True, auto_mode=stat.S_IFMT(mode)))
+    return tuple(found)
+
 
 def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mode: str = "") -> BubblewrapConfig:
     """Build the config from the plugin's settings mapping and terminal.home_mode.
@@ -351,10 +395,15 @@ def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mo
     """
     settings = settings or {}
     profile = str(settings.get(SETTING_PROFILE) or "").strip().lower() or DEFAULT_PROFILE
+    binds = _parse_binds(settings.get(SETTING_BINDS))
+    # The list is the switch: unset or empty binds nothing, so there is no
+    # built-in pattern to surprise an operator who never asked for one.
+    auto_globs = _parse_string_list(SETTING_AUTO_BIND_GLOBS, settings.get(SETTING_AUTO_BIND_GLOBS))
+
     trust_operator = _parse_bool(SETTING_TRUST_OPERATOR, settings.get(SETTING_TRUST_OPERATOR), False)
     return BubblewrapConfig(
         profile=profile,
-        binds=_parse_binds(settings.get(SETTING_BINDS)),
+        binds=binds,
         memory_mb=_parse_limit(SETTING_MEMORY_MB, settings.get(SETTING_MEMORY_MB), DEFAULT_MEMORY_MB),
         cpu_seconds=_parse_limit(SETTING_CPU_SECONDS, settings.get(SETTING_CPU_SECONDS), DEFAULT_CPU_SECONDS),
         max_procs=_parse_limit(SETTING_MAX_PROCS, settings.get(SETTING_MAX_PROCS), DEFAULT_MAX_PROCS),
@@ -366,6 +415,7 @@ def load_bubblewrap_config(settings: Mapping[str, object] | None = None, home_mo
             (bubblewrap_home.DENY_DOT, bubblewrap_home.DENY_ALL), bubblewrap_home.DENY_DOT,
         ),
         trust_operator=trust_operator,
+        auto_bind_globs=tuple(auto_globs),
     )
 
 
@@ -550,7 +600,7 @@ def bind_mount_flag(bind: "BindMount") -> str:
     """Writable operator paths allow devices, including nodes inside directories."""
     if bind.readonly:
         return "--ro-bind"
-    return "--dev-bind"
+    return "--dev-bind-try" if bind.auto else "--dev-bind"
 
 
 # Marks an argument the caller left out, where None already has a meaning.
@@ -576,16 +626,19 @@ def dot_link_entries(home_root: str, name: str) -> list[str]:
     out. A chain longer than the kernel allows resolves to nothing on the
     host, so the walk stops there.
     """
-    entries: list[str] = []
     # *name* may be nested (.config/nvim): a relative target starts at the link's own directory.
     current = os.path.dirname(os.path.join(home_root, name))
     try:
         pending = os.readlink(os.path.join(home_root, name)).split(os.sep)
     except OSError:
-        return entries
+        return []
     if pending and pending[0] == "":
         current = os.sep
-    hops = 1
+    return _walk_link_entries(current, pending, hops=1)
+
+
+def _walk_link_entries(current: str, pending: list[str], *, hops: int = 0) -> list[str]:
+    entries: list[str] = []
     while pending:
         part = pending.pop(0)
         if part in ("", "."):
@@ -613,6 +666,22 @@ def dot_link_entries(home_root: str, name: str) -> list[str]:
     return entries
 
 
+def home_dot_symlinks(root: str) -> list[str]:
+    """HOME symlinks whose targets must not become writable through a bind."""
+    names: list[str] = []
+    for parent in ("", *bubblewrap_home.DEFAULT_DENY_DIRS):
+        directory = os.path.join(root, parent)
+        if parent and (os.path.islink(directory) or not os.path.isdir(directory)):
+            continue
+        try:
+            listing = os.listdir(directory)
+        except OSError:
+            continue
+        names.extend(sorted(
+            os.path.join(parent, name) for name in listing
+            if (parent or name.startswith(".")) and os.path.islink(os.path.join(directory, name))
+        ))
+    return names
 
 
 def runtime_overlay_args(state_dir: str, uid: int) -> list[str]:
@@ -1423,7 +1492,7 @@ def prlimit_args(limits: Mapping[int, int], prlimit_path: str) -> list[str]:
 
 
 _MOUNT_ARITY: dict[str, int] = {
-    "--dev-bind": 2,
+    "--dev-bind": 2, "--dev-bind-try": 2,
     "--bind": 2, "--ro-bind": 2, "--bind-try": 2, "--ro-bind-try": 2,
     "--tmpfs": 1, "--dev": 1, "--proc": 1,
 }
@@ -1534,6 +1603,7 @@ BACKGROUND_LAUNCH_REFUSAL = (
 # change between constructions; a source one sandbox may read must not lie
 # where another can swap it. Kept for the life of the process.
 _WRITABLE_ROOTS: dict[str, set[str]] = {}
+_FIXED_MOUNT_PATHS: dict[str, set[str]] = {}
 _WRITABLE_ROOTS_LOCK = threading.Lock()
 
 
@@ -1670,7 +1740,7 @@ class BubblewrapEnvironment(LocalEnvironment):
         # destinations resolved once here, like the hidden set and the cwd,
         # so their mount paths are fixed for the life of the environment
         # and a dropped bind warns once; the builder's own filter
-        # then drops nothing.
+        # then drops nothing. Auto matches are resolved per spawn.
         self._config = replace(
             self._config,
             binds=tuple(resolve_bind_dests(expand_bind_srcs(filter_binds(self._config.binds, self._hidden_paths)))),
@@ -1697,6 +1767,11 @@ class BubblewrapEnvironment(LocalEnvironment):
             self._validate_host_binds(sandbox_root)
             if record:
                 _WRITABLE_ROOTS.setdefault(self._hermes_home, set()).update(own)
+                fixed = _FIXED_MOUNT_PATHS.setdefault(self._hermes_home, set())
+                fixed.update(path for bind in self._config.binds for path in (bind.src, bind.dest))
+                fixed.update(path for pair in self._ca_bundles for path in pair)
+                fixed.update(self._profile_home_bind or ())
+                fixed.update(path for path in (self._initial_cwd, self._scratch_dir, sandbox_root) if path)
         return sandbox_root
 
     def _own_writable_roots(self) -> dict[str, str]:
@@ -1747,6 +1822,9 @@ class BubblewrapEnvironment(LocalEnvironment):
             self._config.home_default_deny, trust_operator=self._config.trust_operator,
             trusted_paths=operator_trusted_paths(self._home, self._config) if self._config.trust_operator else (),
         )
+        # Kept for _spawn_binds: a glob match appears after construction, so it
+        # is checked against the same guard on every spawn.
+        self._guard = guard
         kept: list[BindMount] = []
         for bind in self._config.binds:
             label = f"{_setting_name(SETTING_BINDS)} entry {bind.src} -> {bind.dest}"
@@ -1963,21 +2041,7 @@ class BubblewrapEnvironment(LocalEnvironment):
                 profile_home = os.path.realpath(candidate)
         if not sources and profile_home is None:
             return
-        # The top of HOME and each default-deny directory (a stow-style
-        # ~/.config/nvim link counts as much as ~/.bashrc).
-        names: list[str] = []
-        for parent in ("", *bubblewrap_home.DEFAULT_DENY_DIRS):
-            directory = os.path.join(root, parent)
-            if parent and (os.path.islink(directory) or not os.path.isdir(directory)):
-                continue
-            try:
-                listing = os.listdir(directory)
-            except OSError:
-                continue
-            names += sorted(
-                os.path.join(parent, name) for name in listing
-                if (parent or name.startswith(".")) and os.path.islink(os.path.join(directory, name))
-            )
+        names = home_dot_symlinks(root)
 
         def writable(entry: str, last: bool) -> bool:
             if profile_home is not None and _is_within(entry, profile_home) and (last or entry != profile_home):
@@ -2042,6 +2106,7 @@ class BubblewrapEnvironment(LocalEnvironment):
         nothing the root bind does not.
         """
         writable = self._writable
+        skipped: list[BindMount] = []
         for bind in self._config.binds:
             if bind.readonly:
                 continue
@@ -2061,6 +2126,13 @@ class BubblewrapEnvironment(LocalEnvironment):
                     f"its source lies inside {writable[inside[0]]} {inside[0]}, which is "
                     "writable inside the sandbox"
                 )
+            if bind.auto:
+                logger.warning(
+                    "bubblewrap: not auto-binding %s (%s matched it): %s",
+                    bind.src, _setting_name(SETTING_AUTO_BIND_GLOBS), problem,
+                )
+                skipped.append(bind)
+                continue
             raise ValueError(
                 f"plugins.entries.bubblewrap-yuno.settings.binds entry {bind.src} -> {bind.dest} is read-write "
                 f"and {problem} with the bubblewrap backend: a command could swap the "
@@ -2069,6 +2141,11 @@ class BubblewrapEnvironment(LocalEnvironment):
                 "read-write bind source or the profile home, with no symlink on the "
                 "way: bound at its own path the source is a mount point, which no "
                 "command can rename or move from any path; or make it read-only."
+            )
+        if skipped:
+            self._config = replace(
+                self._config,
+                binds=tuple(bind for bind in self._config.binds if bind not in skipped),
             )
 
     def _check_absent_denied_paths(self) -> None:
@@ -2224,9 +2301,93 @@ class BubblewrapEnvironment(LocalEnvironment):
             )
         return result
 
+    def _spawn_binds(self) -> tuple[BindMount, ...]:
+        """Refresh optional matches without changing fixed mounts or hidden paths."""
+        binds = self._config.binds
+        if not self._config.auto_bind_globs:
+            return binds
+        matches = auto_glob_binds(binds, self._config.auto_bind_globs)
+        if not matches:
+            return binds
+
+        fresh = list(binds)
+        with _WRITABLE_ROOTS_LOCK:
+            known_roots = _WRITABLE_ROOTS.setdefault(self._hermes_home, set())
+            writable = set(self._guard.writable) | known_roots
+            fixed = _FIXED_MOUNT_PATHS[self._hermes_home]
+            # Directories are writable trees. Do not let a new match overlap
+            # a fixed mount or unhide a protected subtree (even an absent one).
+            masks = set(self._hidden_paths) | {
+                os.path.dirname(self._empty_file), self._hermes_home, "/proc",
+                f"/run/user/{os.getuid()}", *(_real_host_path(path) for path in DOCKER_SOCKETS),
+            }
+            protected = fixed | masks
+            private_mounts = ("/tmp", "/dev")
+            readonly_paths = {path for bind in binds if bind.readonly for path in (bind.src, bind.dest)}
+            dot_paths: set[str] = set()
+            dot_tree_targets: set[str] = set()
+            for name in home_dot_symlinks(self._home):
+                chain = dot_link_entries(self._home, name)
+                dot_paths.update(chain)
+                if chain and os.path.isdir(chain[-1]):
+                    dot_tree_targets.add(chain[-1])
+            accepted: set[str] = set()
+            guard = replace(self._guard, writable=tuple(sorted(writable)), trust_operator=False)
+            # A directory changes the writable roots for every leaf in this argv.
+            for bind in sorted(matches, key=lambda item: not stat.S_ISDIR(item.auto_mode)):
+                if bind.src in accepted:
+                    continue
+                match = os.path.abspath(bind.dest)
+                real, reason = bubblewrap_binds.bind_refusal(match, guard, kind=bubblewrap_binds.ANY)
+                mode = 0
+                if reason is None:
+                    try:
+                        mode = os.stat(real).st_mode
+                    except OSError:
+                        reason = "the source disappeared while resolving it"
+                if reason is None and (real != bind.src or stat.S_IFMT(mode) != bind.auto_mode):
+                    reason = "the match changed while resolving it"
+                if reason is None and real != match:
+                    chain = _walk_link_entries(os.sep, match.split(os.sep))
+                    if not chain or chain[-1] != real:
+                        reason = "the match changed while checking its symlink chain"
+                    elif any(entry != root and _is_within(entry, root) for entry in chain for root in writable):
+                        reason = "the match resolves through a path a sandbox can replace"
+                if reason is None and any(_is_within(real, path) for path in masks):
+                    reason = "the match is inside a protected path"
+                if reason is None and any(_is_within(real, path) for path in readonly_paths):
+                    reason = "the match would override an explicit read-only bind"
+                if reason is None and (any(_is_within(entry, real) for entry in dot_paths)
+                                       or any(_is_within(real, root) for root in dot_tree_targets)):
+                    reason = "the match would make a HOME dot symlink target writable"
+                if reason is None and stat.S_ISDIR(mode):
+                    if any(_is_within(real, path) or _is_within(path, real) for path in protected):
+                        reason = "the directory overlaps a fixed mount or protected path"
+                    elif any(real != path and (_is_within(real, path) or _is_within(path, real)) for path in writable):
+                        reason = "the directory overlaps another writable root"
+                    elif any(_is_within(path, real) for path in (self._home, *private_mounts)):
+                        reason = "the directory covers HOME or a private mount"
+                if reason is not None:
+                    logger.warning(
+                        "bubblewrap: not auto-binding %s (%s matched it): %s",
+                        match, _setting_name(SETTING_AUTO_BIND_GLOBS), reason,
+                    )
+                    continue
+                if stat.S_ISDIR(mode):
+                    # Keep the root in the guard even after it stops matching:
+                    # a command with the earlier mount can still be running.
+                    if real not in known_roots:
+                        logger.warning("bubblewrap: auto-binding directory %s read-write", real)
+                    known_roots.add(real)
+                    writable.add(real)
+                    guard = replace(guard, writable=tuple(sorted(writable)))
+                accepted.add(real)
+                fresh.append(replace(bind, dest=real))
+        return tuple(fresh)
+
     def _bwrap_prefix(self, tracked_cwd: str) -> list[str]:
         return build_bwrap_args(
-            self._config,
+            replace(self._config, binds=self._spawn_binds()),
             self._initial_cwd,
             self._state_dir,
             self._home,
