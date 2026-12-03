@@ -27,8 +27,18 @@ class TestClassificationFlags:
 
     def test_core_sites_classify_it_as_host_path(self):
         from agent.prompt_builder import _plugin_backend_is_remote
-        from tools.env_probe import _plugin_backend_is_remote as probe_is_remote
-        from tools.terminal_tool_config import _is_container_backend
+        try:
+            from agent.environment_probe import _plugin_backend_is_remote as probe_is_remote
+        except ModuleNotFoundError as exc:
+            if exc.name != "agent.environment_probe":
+                raise
+            from tools.env_probe import _plugin_backend_is_remote as probe_is_remote
+        try:
+            from terminal_backends.config import _is_container_backend
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"terminal_backends", "terminal_backends.config"}:
+                raise
+            from tools.terminal_tool_config import _is_container_backend
 
         assert _is_container_backend("bubblewrap-yuno") is False
         assert _plugin_backend_is_remote("bubblewrap-yuno") is False

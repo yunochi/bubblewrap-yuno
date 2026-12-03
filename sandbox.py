@@ -2483,8 +2483,15 @@ class BubblewrapEnvironment(LocalEnvironment):
         handoff = getattr(self, "_secret_handoff", None)
         if handoff is None:
             return cmd_string, (), None
-        from tools.environments.base_session_env import (
-            _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+        try:
+            from terminal_backends.environment_session_env import (
+                _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"terminal_backends", "terminal_backends.environment_session_env"}:
+                raise
+            # Hermes before 0.23.6 kept these helpers under tools.environments.
+            from tools.environments.base_session_env import (
+                _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 
         session_id = self._session_id
         token = _secret_fd_token(session_id)
